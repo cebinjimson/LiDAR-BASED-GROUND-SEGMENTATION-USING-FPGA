@@ -1,21 +1,12 @@
+"""Overlay segmented LiDAR points on a calibrated KITTI raw camera image."""
+import argparse
 from pathlib import Path
-import cv2
+
 import numpy as np
 
-# -------------------------------------------------------------
-# 1. FILE PATHS SETUP
-# -------------------------------------------------------------
-calib_dir = Path(r"C:\Users\cebin\Downloads\2011_09_26_calib\2011_09_26")
-calib_cam_to_cam_file = calib_dir / "calib_cam_to_cam.txt"
-calib_velo_to_cam_file = calib_dir / "calib_velo_to_cam.txt"
+from festa_model import METHODS, load_bin, prepare_frame, segment
 
-data_base_dir = Path(r"C:\Users\cebin\Downloads\2011_09_26_drive_0005_sync\2011_09_26\2011_09_26_drive_0005_sync")
-velo_file = data_base_dir / "velodyne_points" / "data" / "0000000011.bin"
-image_file = data_base_dir / "image_02" / "data" / "0000000011.png"
 
-# -------------------------------------------------------------
-# 2. ROBUST CALIBRATION PARSER
-# -------------------------------------------------------------
 def read_calib_file(filepath):
     data = {}
     with open(filepath, "r") as f:
@@ -47,94 +38,45 @@ def get_projection_matrices(calib_cam_path, calib_velo_path):
 
     return P_rect_02 @ R_rect_00 @ Tr_velo_to_cam
 
-# -------------------------------------------------------------
-# 3. LOAD DATA & FIXED-POINT SEGMENTATION (Q12.4)
-# -------------------------------------------------------------
-print("[1/5] Loading LiDAR binary data...")
-raw_points = np.fromfile(str(velo_file), dtype=np.float32).reshape(-1, 4)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("scan", type=Path)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("calib_dir", type=Path, help="KITTI raw calibration folder")
+    parser.add_argument("--method", choices=METHODS, default="baseline")
+    parser.add_argument("--output", type=Path, default=Path("segmented_projection.png"))
+    parser.add_argument("--show", action="store_true")
+    args = parser.parse_args()
 
-x_min, x_max = 0.0, 50.0
-y_min, y_max = -25.0, 25.0
-z_min_bound, z_max_bound = -3.0, 2.0
+    import cv2
 
-roi_mask = (
-    (raw_points[:, 0] >= x_min) & (raw_points[:, 0] < x_max) &
-    (raw_points[:, 1] >= y_min) & (raw_points[:, 1] < y_max) &
-    (raw_points[:, 2] >= z_min_bound) & (raw_points[:, 2] < z_max_bound)
-)
-pts_roi = raw_points[roi_mask]
+    frame = prepare_frame(load_bin(args.scan))
+    ground = getattr(segment(frame), args.method)
+    image = cv2.imread(str(args.image))
+    if image is None:
+        raise FileNotFoundError(args.image)
+    projection = get_projection_matrices(args.calib_dir / "calib_cam_to_cam.txt",
+                                         args.calib_dir / "calib_velo_to_cam.txt")
+    projected = frame.points[:, :3] @ projection[:, :3].T + projection[:, 3]
+    front = projected[:, 2] > 0
+    pixels = projected[front, :2] / projected[front, 2, None]
+    visible = ((pixels >= 0) & (pixels < [image.shape[1], image.shape[0]])).all(axis=1)
+    pixels = pixels[visible].astype(np.int32)
+    ground = ground[front][visible]
 
-SCALE = 16
-x_fx = np.int16(np.round(pts_roi[:, 0] * SCALE))
-y_fx = np.int16(np.round(pts_roi[:, 1] * SCALE))
-z_fx = np.int16(np.round(pts_roi[:, 2] * SCALE))
+    overlay = image.copy()
+    for mask, color in ((ground, (0, 230, 0)), (~ground, (0, 0, 240))):
+        for u, v in pixels[mask]:
+            cv2.circle(overlay, (int(u), int(v)), 2, color, -1)
+    blended = cv2.addWeighted(overlay, 0.8, image, 0.2, 0)
+    if not cv2.imwrite(str(args.output), blended):
+        raise OSError(f"Could not write {args.output}")
+    print(f"Projected {len(pixels)} points to {args.output}")
+    if args.show:
+        cv2.imshow("LiDAR segmentation", blended)
+        cv2.waitKey(0)
+        cv2.destroyAllWindows()
 
-gx = np.clip(((x_fx - 0) >> 3).astype(np.int32), 0, 99)
-gy = np.clip(((y_fx - (-25 * SCALE)) >> 3).astype(np.int32), 0, 99)
 
-z_grid_fx = np.full((100, 100), 32767, dtype=np.int16)
-for i in range(len(pts_roi)):
-    if z_fx[i] < z_grid_fx[gx[i], gy[i]]:
-        z_grid_fx[gx[i], gy[i]] = z_fx[i]
-
-T_GROUND_FX = np.int16(np.round(0.20 * SCALE))
-fixed_ground_mask = (z_fx - z_grid_fx[gx, gy]) <= T_GROUND_FX
-
-# -------------------------------------------------------------
-# 4. 3D LIDAR TO 2D CAMERA PROJECTION
-# -------------------------------------------------------------
-print("[2/5] Loading camera frame...")
-img = cv2.imread(str(image_file))
-if img is None:
-    raise FileNotFoundError(f"Image not found at {image_file}.")
-
-img_h, img_w, _ = img.shape
-pts_homo = np.hstack([pts_roi[:, :3], np.ones((len(pts_roi), 1))])
-
-print("[3/5] Projecting 3D points to 2D image coordinates...")
-P_velo_to_img = get_projection_matrices(calib_cam_to_cam_file, calib_velo_to_cam_file)
-pts_2d = (P_velo_to_img @ pts_homo.T).T
-
-depth = pts_2d[:, 2]
-u = pts_2d[:, 0] / depth
-v = pts_2d[:, 1] / depth
-
-valid_mask = (depth > 0) & (u >= 0) & (u < img_w) & (v >= 0) & (v < img_h)
-
-valid_u = u[valid_mask].astype(np.int32)
-valid_v = v[valid_mask].astype(np.int32)
-valid_ground = fixed_ground_mask[valid_mask]
-
-print(f"Total points projected onto camera: {len(valid_u)}")
-print(f"  - Road points (Green)     : {np.sum(valid_ground)}")
-print(f"  - Obstacle points (Red)   : {np.sum(~valid_ground)}")
-
-# -------------------------------------------------------------
-# 5. OVERLAY POINTS & EXPORT
-# -------------------------------------------------------------
-print("[4/5] Rendering projection overlay...")
-overlay = img.copy()
-
-for ui, vi in zip(valid_u[valid_ground], valid_v[valid_ground]):
-    cv2.circle(overlay, (ui, vi), radius=2, color=(0, 230, 0), thickness=-1)
-
-for ui, vi in zip(valid_u[~valid_ground], valid_v[~valid_ground]):
-    cv2.circle(overlay, (ui, vi), radius=2, color=(0, 0, 240), thickness=-1)
-
-blended = cv2.addWeighted(overlay, 0.8, img, 0.2, 0)
-
-# Save result image to current folder so it can be opened directly
-output_path = Path("segmented_projection.png").resolve()
-cv2.imwrite(str(output_path), blended)
-print(f"[5/5] Success! Saved output image to:\n      --> {output_path}")
-
-# Display GUI Window
-window_title = "LiDAR Segmentation Overlay"
-cv2.namedWindow(window_title, cv2.WINDOW_NORMAL)
-cv2.resizeWindow(window_title, 1280, 720)
-cv2.imshow(window_title, blended)
-cv2.waitKey(1)  # Flushes highgui event queue on Windows
-
-print("\nPress any key in the GUI window to exit...")
-cv2.waitKey(0)
-cv2.destroyAllWindows()
+if __name__ == "__main__":
+    main()

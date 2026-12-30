@@ -1,8 +1,8 @@
 # Phase 2 — Step 2: FESTA-inspired Python reference model
 
-The existing `export_vectors.py`, visualizers and Verilog files remain
-unchanged. This new model is a separate experiment; do not use its modified
-labels as the current RTL golden output.
+The exporter and visualizers now use this shared model. The Verilog and
+committed test vectors remain unchanged; the exporter still uses baseline
+labels for the current RTL.
 
 ## Run
 
@@ -63,5 +63,7 @@ are included in Step 2.
 Original FESTA uses an elevation eligibility gate and a min/max height range.
 The paper's strict low-range rule can reject every point in a zero-range cell.
 We propose a fixed 0.15 m flat-cell tolerance to prevent this, while keeping
-the elevation gate and tall-cell rule. Its effect on precision and recall is
-not assumed; it will be measured in Step 3.
+the elevation gate and tall-cell rule. See [Step 3](PHASE2_STEP3.md) for the preliminary labelled evaluation.
+With equal tall and flat tolerances the modified rule reduces to the elevation
+gate and a single point-to-minimum comparison; the maximum is still calculated
+for comparison with the original paper rule.

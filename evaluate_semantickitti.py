@@ -5,11 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-from festa_model import load_bin, prepare_frame, segment
+from festa_model import METHODS, load_bin, prepare_frame, segment
 
 GROUND_IDS = (40, 44, 48, 49, 60, 72)
 IGNORE_IDS = (0, 1, 52, 99)
-METHODS = ("baseline", "festa", "modified")
 
 
 def confusion(pred, truth):
@@ -71,16 +70,18 @@ def main():
             valid += c
             for method, values in counts.items():
                 totals[method] += values
-                rows.append(dict(sequence=seq, frame=scan.stem, method=method,
-                                 raw_points=a, roi_points=b, evaluated_points=c, **metrics(values)))
+                if args.csv:
+                    rows.append(dict(sequence=seq, frame=scan.stem, method=method,
+                                     raw_points=a, roi_points=b, evaluated_points=c, **metrics(values)))
     if not valid:
         raise ValueError("No labelled ROI points to evaluate")
     print(f"Frames: {n}; raw points: {raw}; ROI points: {roi}; evaluated: {valid}")
     for method, values in totals.items():
         m = metrics(values)
         print(method, " ".join(f"{k}={m[k]:.4f}" for k in ("precision", "recall", "iou", "f1", "accuracy")))
-        rows.append(dict(sequence="ALL", frame="ALL", method=method,
-                         raw_points=raw, roi_points=roi, evaluated_points=valid, **m))
+        if args.csv:
+            rows.append(dict(sequence="ALL", frame="ALL", method=method,
+                             raw_points=raw, roi_points=roi, evaluated_points=valid, **m))
     if args.csv:
         with args.csv.open("x", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))

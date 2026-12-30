@@ -1,8 +1,4 @@
-"""Phase 2 Python reference model for FESTA-inspired LiDAR segmentation.
-
-Keeps the original exporter and RTL golden vectors untouched. The three
-classifiers share exactly the same points and grid statistics.
-"""
+"""Shared Python reference for baseline and FESTA-inspired LiDAR segmentation."""
 from __future__ import annotations
 
 import argparse
@@ -17,6 +13,7 @@ CELL_SIZE = 0.5
 ROI_MIN = np.array([0.0, -25.0, -3.0])
 ROI_MAX = np.array([50.0, 25.0, 2.0])
 BASELINE_THRESHOLD = 0.20
+METHODS = ("baseline", "festa", "modified")
 
 
 @dataclass(frozen=True)
@@ -82,7 +79,7 @@ def prepare_frame(raw_points: np.ndarray, *, fixed: bool = True) -> Frame:
         & (xyz < ROI_MAX).all(axis=1)
     )
     indices = np.flatnonzero(mask)
-    points = raw[indices].copy()
+    points = raw[indices]
     if fixed:
         quantized = np.rint(points[:, :3].astype(np.float64) * SCALE).astype(np.int32)
         # Match export_vectors.py: round first and clip the resulting indices.
@@ -138,17 +135,17 @@ def segment(frame: Frame, thresholds: Thresholds = Thresholds()) -> Segmentation
     dtype = np.int32 if frame.fixed else np.float64
     low_sentinel = np.iinfo(dtype).max if frame.fixed else np.inf
     high_sentinel = np.iinfo(dtype).min if frame.fixed else -np.inf
-    z_min = np.full(GRID_SHAPE, low_sentinel, dtype=dtype)
-    z_max = np.full(GRID_SHAPE, high_sentinel, dtype=dtype)
-    counts = np.zeros(GRID_SHAPE, dtype=np.int32)
-    cell = (frame.gx, frame.gy)
-    np.minimum.at(z_min, cell, frame.heights)
-    np.maximum.at(z_max, cell, frame.heights)
-    np.add.at(counts, cell, 1)
+    size = GRID_SHAPE[0] * GRID_SHAPE[1]
+    cell_id = frame.gx * GRID_SHAPE[1] + frame.gy
+    z_min = np.full(size, low_sentinel, dtype=dtype)
+    z_max = np.full(size, high_sentinel, dtype=dtype)
+    np.minimum.at(z_min, cell_id, frame.heights)
+    np.maximum.at(z_max, cell_id, frame.heights)
+    counts = np.bincount(cell_id, minlength=size).astype(np.int32).reshape(GRID_SHAPE)
 
     # Pass 2: access statistics only for occupied cells.
-    minimum = z_min[cell]
-    height_range = z_max[cell] - minimum
+    minimum = z_min[cell_id]
+    height_range = z_max[cell_id] - minimum
     offset = frame.heights - minimum
     scale = SCALE if frame.fixed else 1
     baseline_limit = round(BASELINE_THRESHOLD * SCALE) if frame.fixed else BASELINE_THRESHOLD
@@ -159,11 +156,15 @@ def segment(frame: Frame, thresholds: Thresholds = Thresholds()) -> Segmentation
     tall_ground = offset < thresholds.delta * scale
     # For the original rule use multiplication instead of integer division.
     low_ground = offset * thresholds.fraction < height_range
-    flat_ground = offset < thresholds.flat_delta * scale
-
     festa = eligible & np.where(tall, tall_ground, low_ground)
-    modified = eligible & np.where(tall, tall_ground, flat_ground)
-    return Segmentation(frame, z_min, z_max, counts, baseline, festa, modified)
+    # With equal tolerances the modified rule needs no range-dependent decision.
+    if thresholds.flat_delta == thresholds.delta:
+        modified = eligible & tall_ground
+    else:
+        flat_ground = offset < thresholds.flat_delta * scale
+        modified = eligible & np.where(tall, tall_ground, flat_ground)
+    return Segmentation(frame, z_min.reshape(GRID_SHAPE), z_max.reshape(GRID_SHAPE),
+                        counts, baseline, festa, modified)
 
 
 def print_summary(result: Segmentation) -> None:
@@ -172,7 +173,7 @@ def print_summary(result: Segmentation) -> None:
     print(f"Points evaluated: {size}")
     print(f"Occupied cells: {np.count_nonzero(result.counts)}")
     print(f"Representation: {'Q12.4 coordinates' if result.frame.fixed else 'Floating point'}")
-    for name in ("baseline", "festa", "modified"):
+    for name in METHODS:
         mask = getattr(result, name)
         n = int(mask.sum())
         percent = 100 * n / size if size else 0.0

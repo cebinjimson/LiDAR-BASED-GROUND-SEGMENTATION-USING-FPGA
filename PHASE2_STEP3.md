@@ -26,5 +26,23 @@ confusion counts summed across frames. Undefined ratios are NaN.
 CSV includes per-frame and aggregate results. Report ROI coverage separately.
 Do not tune thresholds on the same held-out scans used for final reporting.
 
-No real dataset metrics have been measured yet. The committed tests use
-synthetic labelled points and validate evaluation logic only.
+## Preliminary results — sequence 08
+
+Reported by the project team from a local fixed-point run of the command:
+
+    python evaluate_semantickitti.py dataset/sequences --sequence 08 --max-frames 10 --csv results.csv
+
+10 frames; 1,231,628 raw points; 572,520 ROI points; 551,603 evaluated points.
+
+| Method | Precision | Recall | Ground IoU | F1 | Accuracy |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Baseline | 0.9265 | 0.9948 | 0.9220 | 0.9594 | 0.9329 |
+| Original FESTA rule | 0.9522 | 0.2918 | 0.2876 | 0.4467 | 0.4230 |
+| Modified FESTA rule | 0.9629 | 0.9807 | 0.9450 | 0.9717 | 0.9544 |
+
+The modified rule improves ground IoU by 2.30 percentage points over the
+baseline, with higher precision and slightly lower recall. The original strict
+flat-cell rule misses many ground points. These results cover only the first 10
+scans, not the whole sequence, and were reported by the team rather than
+independently rerun here. Use additional frames before choosing the final RTL
+classifier. The unit tests verify implementation logic, not real-world accuracy.
