@@ -1,4 +1,4 @@
-"""Evaluate all Step 2 classifiers against aligned SemanticKITTI labels."""
+"""Evaluate all four classifiers against aligned SemanticKITTI labels."""
 import argparse
 import csv
 from pathlib import Path
@@ -82,6 +82,10 @@ def main():
         if args.csv:
             rows.append(dict(sequence="ALL", frame="ALL", method=method,
                              raw_points=raw, roi_points=roi, evaluated_points=valid, **m))
+    delta = metrics(totals["neighbour"])["iou"] - metrics(totals["modified"])["iou"]
+    removed = totals["modified"] - totals["neighbour"]
+    print(f"Neighbour vs modified: IoU change {100 * delta:+.4f} percentage points, "
+          f"false positives removed={removed[1]}, true ground lost={removed[0]}")
     if args.csv:
         with args.csv.open("x", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(rows[0]))

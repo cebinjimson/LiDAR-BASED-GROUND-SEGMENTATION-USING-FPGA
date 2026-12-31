@@ -2,7 +2,7 @@
 
 An ECE project implementing a grid-based ground/non-ground classifier for
 automotive LiDAR. The current Verilog implements the baseline rule; the Python
-model compares the baseline with two FESTA-inspired rules before hardware changes.
+model compares the baseline with three FESTA-inspired variants before hardware changes.
 
 ## Algorithm and RTL
 
@@ -27,7 +27,7 @@ KITTI XYZI scan → ROI / quantization (Python) → 64-bit point stream
 Pass 1 stores the minimum height per cell. Pass 2 replays the same frame and
 classifies points within 3 fixed-point units (0.1875 m) of that minimum as ground.
 The Python model also calculates maximum heights and compares the original and
-modified FESTA rules; these are not yet implemented in the RTL.
+modified FESTA rules, with an optional neighbour filter in Python.
 
 ## Run the Python model
 
@@ -54,6 +54,26 @@ Optional camera overlay requires OpenCV and matching KITTI raw camera images
 and calibration files (not included with SemanticKITTI labels). Run
 `python cloudpointsoverlayingonimage.py --help` for arguments.
 
+## Step 4 — Experimental neighbour check
+
+Run all four classifiers on the same labelled scans. Choose a new CSV filename
+for each run.
+
+```sh
+python evaluate_semantickitti.py dataset/sequences --sequence 08 --max-frames 10 --csv results_step4.csv
+```
+
+The `neighbour` variant starts with `modified`. A cell loses its ground labels
+if at least two occupied cells immediately left, right, ahead or behind have
+minima more than 0.25 m lower (strictly more than four Q12.4 units).
+Diagonals, empty cells and areas beyond the grid do not vote. This uses the
+original minima for every cell, so rejections cannot propagate.
+
+This project-specific test can remove false positives on elevated objects,
+but may also suppress real ground on curbs or slopes. Compare ground IoU and
+recall with `modified` on the same frames and validate on additional scans
+before selecting the FPGA rule. No neighbour-based RTL changes have been made.
+
 ## Simulate the baseline RTL
 
 With Icarus Verilog installed, from the repository root:
@@ -79,7 +99,7 @@ count and vector paths.
 - Baseline RTL and reference vectors are available for simulation.
 - Modified FESTA rule evaluated on 10 labelled sequence 08 scans, with ground
   IoU of 94.50% versus 92.20% for the baseline. Preliminary, not a full benchmark.
-- Neighbour check, RTL migration, stream handshake fixes and board deployment
+- Neighbour evaluation on labelled data, RTL migration, stream handshake fixes and board deployment
   are pending. The design requires two passes and does not yet support output
   backpressure correctly.
 - FPGA timing, resource use, power and end-to-end throughput have not been

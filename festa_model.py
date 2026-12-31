@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -13,7 +14,8 @@ CELL_SIZE = 0.5
 ROI_MIN = np.array([0.0, -25.0, -3.0])
 ROI_MAX = np.array([50.0, 25.0, 2.0])
 BASELINE_THRESHOLD = 0.20
-METHODS = ("baseline", "festa", "modified")
+METHODS = ("baseline", "festa", "modified", "neighbour")
+NEIGHBOUR_STEP = 0.25  # metres, four Q12.4 units
 
 
 @dataclass(frozen=True)
@@ -58,6 +60,22 @@ class Segmentation:
     baseline: np.ndarray
     festa: np.ndarray
     modified: np.ndarray
+
+    @cached_property
+    def neighbour(self) -> np.ndarray:
+        """Reject elevated cells with two lower, occupied axial neighbours."""
+        step = NEIGHBOUR_STEP * (SCALE if self.frame.fixed else 1)
+        occupied = self.counts > 0
+        # Empty cells use the high minimum sentinel and cannot vote as lower.
+        # Subtract from the centre to avoid adding to a maximum integer sentinel.
+        limit = self.z_min - step
+        votes = np.zeros(GRID_SHAPE, dtype=np.uint8)
+        votes[1:, :] += self.z_min[:-1, :] < limit[1:, :]
+        votes[:-1, :] += self.z_min[1:, :] < limit[:-1, :]
+        votes[:, 1:] += self.z_min[:, :-1] < limit[:, 1:]
+        votes[:, :-1] += self.z_min[:, 1:] < limit[:, :-1]
+        keep = occupied & (votes < 2)
+        return self.modified & keep[self.frame.gx, self.frame.gy]
 
 
 def load_bin(path: Path) -> np.ndarray:
@@ -125,7 +143,7 @@ def prepare_hex(path: Path) -> Frame:
 
 
 def segment(frame: Frame, thresholds: Thresholds = Thresholds()) -> Segmentation:
-    """Two-pass grid aggregation and three classification rules.
+    """Compute grid statistics and three masks. Neighbour filtering runs on demand.
 
     FESTA uses strict inequalities from Algorithm 2. The experimental mode
     replaces only the low-height-range branch with z_min + flat_delta.
@@ -179,6 +197,7 @@ def print_summary(result: Segmentation) -> None:
         percent = 100 * n / size if size else 0.0
         print(f"{name:10s}: ground={n:6d}, non-ground={size-n:6d}, ground share={percent:.2f}%")
     print(f"Baseline vs modified disagreements: {np.count_nonzero(result.baseline != result.modified)}")
+    print(f"Ground points removed by neighbour check: {np.count_nonzero(result.modified != result.neighbour)}")
     print("Ground shares and disagreements are not ground-truth accuracy.")
 
 
@@ -214,7 +233,8 @@ def main() -> None:
                 out, points=frame.points, source_indices=frame.indices,
                 gx=frame.gx, gy=frame.gy, z_min=result.z_min, z_max=result.z_max,
                 counts=result.counts, baseline=result.baseline, festa=result.festa,
-                modified=result.modified, fixed=frame.fixed, source_count=frame.source_count,
+                modified=result.modified, neighbour=result.neighbour,
+                neighbour_step=NEIGHBOUR_STEP, fixed=frame.fixed, source_count=frame.source_count,
                 threshold_zeta=thresholds.zeta, threshold_epsilon=thresholds.epsilon,
                 threshold_delta=thresholds.delta, threshold_fraction=thresholds.fraction,
                 threshold_flat_delta=thresholds.flat_delta,
