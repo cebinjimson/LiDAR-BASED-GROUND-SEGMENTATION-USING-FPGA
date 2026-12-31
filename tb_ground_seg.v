@@ -142,5 +142,9 @@ module tb_ground_seg;
 
         $finish;
     end
+    initial begin
+    $dumpfile("ground_seg.vcd");
+    $dumpvars(1, tb_ground_seg);
+end
 
 endmodule
